@@ -514,7 +514,7 @@ s03 >> Create a Python package with __init__.py, utils.py, and tests/test_utils.
 ```
 Parent agent                     Subagent
 +------------------+             +------------------+
-| messages=[...]   |             | messages=[]      |  <-- 새로운 빈 컨텍스트
+| messages=[...]   |             | messages=[prompt] |  <-- 부모 히스토리 없는 새 컨텍스트
 |                  |  dispatch   |                  |
 | tool: task       | ----------> | while tool_use:  |
 |   prompt="..."   |             |   call tools     |
@@ -526,7 +526,7 @@ Parent context stays clean.
 Subagent context is discarded.
 ```
 
-- **컨텍스트 격리**: 서브에이전트는 `messages=[]`로 시작. 부모의 대화 히스토리를 모름
+- **컨텍스트 격리**: 서브에이전트는 `messages=[{prompt}]`로 시작. 부모의 대화 히스토리 없이 프롬프트만 받음
 - **요약만 반환**: 서브에이전트의 전체 대화는 버려지고, 마지막 텍스트만 부모에게 돌아감
 - **재귀 방지**: 서브에이전트는 `task` 도구를 갖지 않음 (자식이 또 자식을 만들 수 없음)
 - **파일시스템 공유**: 대화는 격리하지만, 같은 파일시스템에서 작업
@@ -543,7 +543,7 @@ Subagent context is discarded.
 
 ```python
 def run_subagent(prompt: str) -> str:
-    sub_messages = [{"role": "user", "content": prompt}]  # 빈 컨텍스트
+    sub_messages = [{"role": "user", "content": prompt}]  # 부모 히스토리 없이 프롬프트만
     for _ in range(30):  # 무한루프 방지
         response = client.messages.create(
             model=MODEL, system=SUBAGENT_SYSTEM, messages=sub_messages,
@@ -585,7 +585,7 @@ s04 >> Use a subtask to create a module called helper.py, then verify it exists 
 
 | 개념 | 설명 |
 |------|------|
-| 컨텍스트 격리 | `messages=[]`로 시작하는 것이 핵심. 부모의 대화가 오염되지 않음 |
+| 컨텍스트 격리 | `messages=[{prompt}]`로 시작 (부모 히스토리 없이 프롬프트만). 부모의 대화가 오염되지 않음 |
 | 요약만 반환 | 서브에이전트의 전체 추론 과정은 버리고 최종 결과만 전달 |
 | CHILD_TOOLS | 부모의 도구에서 `task`를 제외한 목록. 재귀적 서브에이전트 생성 방지 |
 | 안전 한계 | `for _ in range(30)` — 서브에이전트가 무한 루프에 빠지는 것 방지 |
@@ -1160,7 +1160,14 @@ s09 >> Send alice a message: "implement a fibonacci function in fib.py"
 s09 >> Broadcast "status update: phase 1 complete" to all teammates
 ```
 
-REPL 명령어: `/team` (팀 목록), `/inbox` (리더 인박스 확인)
+**REPL 명령어**: 에이전트 실행 시 나오는 입력창(`s09 >>`)을 REPL이라고 합니다.
+REPL = **R**ead(입력 읽기) → **E**val(실행) → **P**rint(결과 출력) → **L**oop(반복).
+`/`로 시작하는 입력은 LLM에 보내지 않고 하네스가 직접 처리하는 단축키입니다.
+
+| 명령어 | 하는 일 |
+|--------|---------|
+| `/team` | `.team/config.json`의 팀원 목록 출력 |
+| `/inbox` | 리더 인박스(lead.jsonl) 확인 |
 
 도구 9개: base 4 + `spawn_teammate`, `list_teammates`, `send_message`, `read_inbox`, `broadcast`
 
@@ -1189,9 +1196,25 @@ Lead                  Teammate       Teammate              Lead
 핵심: request_id로 요청-응답을 연결 (correlation)
 ```
 
-- **request_id 상관**: 모든 요청-응답에 고유 ID를 부여하여 추적
-- **FSM (Finite State Machine)**: `pending → approved | rejected`
-- **2가지 프로토콜이 동일한 패턴**: shutdown과 plan approval이 같은 request-response 구조
+#### 핵심 개념 설명
+
+- **request_id 상관**: 리더가 "alice 종료해줘"라고 보내면 고유 ID(예: `"abc"`)가 붙습니다.
+  alice가 응답할 때도 같은 ID를 붙여 보내서, 어떤 요청에 대한 응답인지 매칭합니다.
+  여러 요청이 동시에 날아가도 섞이지 않습니다.
+
+- **FSM (Finite State Machine, 유한 상태 머신)**: 정해진 상태들 사이를 규칙에 따라 이동하는 구조.
+  여기서는 상태가 딱 3개입니다:
+  ```
+  pending ──(승인)──→ approved
+     │
+     └──(거부)──→ rejected
+  ```
+  자판기처럼 "돈 없음 → 돈 넣음 → 음료 나옴" 같은 고정된 흐름입니다.
+  코드에서는 `shutdown_requests[request_id]["status"]` 값이 바뀌는 것이 전부입니다.
+
+- **2가지 프로토콜이 동일한 패턴**: shutdown(종료 요청)과 plan approval(계획 승인)이
+  둘 다 "request_id 발급 → pending → approved/rejected" 같은 구조.
+  패턴 하나만 이해하면 둘 다 이해됩니다.
 
 #### 관련 소스
 
@@ -1266,7 +1289,13 @@ s11 >> Spawn alice as "coder" and bob as "tester"
 ```
 → alice와 bob이 자동으로 태스크 보드를 스캔하고 작업을 가져가는 과정 관찰
 
-REPL 명령어: `/tasks` (태스크 보드 + 소유자), `/team` (팀원 상태: working/idle)
+**REPL 명령어란?** 에이전트 프롬프트(`s11 >>`)에서 `/`로 시작하는 특수 명령어입니다.
+LLM에게 보내는 게 아니라, 하네스가 직접 처리하는 단축키입니다.
+
+| 명령어 | 하는 일 |
+|--------|---------|
+| `/tasks` | `.tasks/` 디렉토리의 태스크 목록 출력 (상태, 소유자 포함) |
+| `/team` | `.team/config.json`의 팀원 목록 출력 (이름, 역할, working/idle 상태) |
 
 도구 14개: s10의 12개 + `idle`, `claim_task`
 
@@ -1380,7 +1409,7 @@ s12 >> List all worktrees and inspect events
 | 세션 원본 | s_full에서의 역할 |
 |-----------|-------------------|
 | s01 Agent Loop | `agent_loop()` — 불변의 핵심 루프 |
-| s02 Tool Use | `TOOL_HANDLERS` — 24개 도구 디스패치 맵 |
+| s02 Tool Use | `TOOL_HANDLERS` — 23개 도구 디스패치 맵 |
 | s03 TodoWrite | `TodoManager` — 계획 추적 + nag reminder |
 | s04 Subagent | `run_subagent()` — 컨텍스트 격리 실행 |
 | s05 Skills | `SkillLoader` — 2계층 지식 주입 |
@@ -1448,7 +1477,7 @@ s_full >> Spawn alice as "backend-coder" and bob as "tester"
 1. **루프가 s01과 같은가?** — 네. `while True` + `stop_reason` 분기. 변하지 않음.
 2. **메커니즘은 어디에 추가됐는가?** — 루프 **안**의 LLM 호출 전(압축, drain, inbox)과 도구 디스패치 맵.
 3. **메커니즘 간 의존성은?** — micro_compact → auto_compact → drain → inbox → LLM 호출 순서.
-4. **도구 개수가 왜 24개인가?** — s01의 1개에서 각 세션마다 메커니즘별 도구가 추가된 결과.
+4. **도구 개수가 왜 23개인가?** — s01의 1개에서 각 세션마다 메커니즘별 도구가 추가된 결과.
 
 ---
 
@@ -1508,3 +1537,58 @@ s_full >> Spawn alice as "backend-coder" and bob as "tester"
 4. **지식은 온디맨드** — 시스템 프롬프트에 다 넣지 말고, 필요할 때 로딩
 5. **컨텍스트는 보호 대상** — 격리(서브에이전트), 압축(compact), 영속화(task)
 6. **모델을 믿어라** — 워크플로우를 강제하지 말고, 도구를 주고 판단하게 하라
+
+---
+
+### 이 레포에 없는 것 — 하네스 vs 오케스트레이션의 차이
+
+이 레포를 학습하다 보면 "planner-generator-evaluator 3 에이전트 구조"나
+"LangGraph 스타일 DAG 워크플로우" 같은 패턴이 왜 없는지 궁금할 수 있습니다.
+**의도적으로 없습니다.** 이 레포의 철학과 그 패턴들은 근본적으로 다릅니다.
+
+#### 오케스트레이션 방식 (이 레포가 가르치지 않는 것)
+
+```
+코드가 흐름을 제어:
+  1단계: planner 에이전트 호출 → 계획 생성
+  2단계: generator 에이전트 호출 → 결과 생성
+  3단계: evaluator 에이전트 호출 → 평가
+  4단계: 통과 안 되면 2단계로 돌아감
+```
+
+코드가 "먼저 계획해, 그 다음 생성해, 그 다음 평가해"라고 **흐름을 강제**합니다.
+각 단계에 별도의 프롬프트, 별도의 LLM 호출, 코드로 연결된 파이프라인.
+이것은 에이전트가 아니라 **프롬프트 체인**입니다.
+
+#### 하네스 방식 (이 레포가 가르치는 것)
+
+```
+모델이 흐름을 결정:
+  하네스: 도구를 제공하고, 컨텍스트를 관리하고, 루프를 돌림
+  모델: 스스로 계획하고(todo), 실행하고(bash/write), 결과를 보고 판단
+  코드는 모델이 요청한 도구를 실행할 뿐, 흐름을 지시하지 않음
+```
+
+| 역할 | 오케스트레이션 | 하네스 (이 레포) |
+|------|---------------|-----------------|
+| 계획 | planner 에이전트를 코드가 별도 호출 | 모델이 `todo` 도구로 스스로 계획 (Level 3) |
+| 생성 | generator 에이전트를 코드가 별도 호출 | 모델이 `bash/write/edit`로 직접 실행 (Level 2) |
+| 평가 | evaluator 에이전트를 코드가 별도 호출 | 모델이 결과를 보고 스스로 판단 (루프가 계속 돌기 때문) |
+| 위임 | 코드가 어떤 에이전트에게 보낼지 라우팅 | 모델이 `task` 도구로 서브에이전트에게 위임 (Level 4) |
+
+이 레포의 멀티에이전트(Level 9)에서도 역할을 **코드가 강제하지 않습니다.**
+팀원에게 "너는 coder야"라고 시스템 프롬프트로 알려주면, 모델이 알아서
+그 역할에 맞게 행동합니다. 흐름을 코드로 고정하는 게 아니라, 모델이 판단하게 합니다.
+
+README 원문이 이 입장을 명확히 밝힙니다:
+
+> *"Prompt plumbing agents are the fantasy of programmers who don't train models.*
+> *They attempt to brute-force intelligence by stacking procedural logic —*
+> *massive rule trees, node graphs, chain-of-prompt waterfalls —*
+> *and praying that enough glue code will somehow emergently produce autonomous behavior.*
+> *It won't. You cannot engineer your way to agency. Agency is learned, not programmed."*
+
+**요약**: 이 레포에 planner/generator/evaluator 구조가 없는 이유는
+"빠뜨린 것"이 아니라, **그게 에이전트가 아니라고 보기 때문**입니다.
+모델이 이미 계획, 생성, 평가 능력을 갖고 있으므로,
+코드가 할 일은 그 능력이 발현될 환경(하네스)을 만드는 것뿐입니다.

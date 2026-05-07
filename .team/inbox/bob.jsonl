@@ -1,0 +1,2 @@
+{"type": "message", "from": "lead", "content": "Hi Bob! Please submit a plan for your upcoming work so the team lead can review and approve it before you proceed.", "timestamp": 1778147150.669609}
+{"type": "message", "from": "lead", "content": "Bob, please send your plan as a plan_approval_response message to the lead so it can be formally reviewed and approved.", "timestamp": 1778147297.2380009}
